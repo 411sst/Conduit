@@ -1,0 +1,36 @@
+# Binary
+/conduit
+/server
+*.exe
+
+# Go
+/vendor/
+*.test
+*.out
+coverage.html
+
+# IDE
+.idea/
+.vscode/
+*.swp
+*.swo
+*~
+
+# OS
+.DS_Store
+Thumbs.db
+
+# Environment
+.env
+.env.local
+
+# Node (frontend)
+frontend/node_modules/
+frontend/dist/
+frontend/build/
+
+# Docker
+.docker/
+
+# Redis
+dump.rdb

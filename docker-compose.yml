@@ -1,0 +1,63 @@
+services:
+  server-1:
+    build: .
+    ports:
+      - "8080:8080"
+    environment:
+      - PORT=8080
+      - DATABASE_URL=postgres://conduit:conduit@postgres:5432/conduit?sslmode=disable
+      - REDIS_URL=redis://redis:6379
+      - NODE_ID=node-1
+      - NODE_ADDR=server-1:8080
+      - INTERNAL_SECRET=conduit-internal-dev-secret
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+
+  server-2:
+    build: .
+    ports:
+      - "8081:8080"
+    environment:
+      - PORT=8080
+      - DATABASE_URL=postgres://conduit:conduit@postgres:5432/conduit?sslmode=disable
+      - REDIS_URL=redis://redis:6379
+      - NODE_ID=node-2
+      - NODE_ADDR=server-2:8080
+      - INTERNAL_SECRET=conduit-internal-dev-secret
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+
+  postgres:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_DB: conduit
+      POSTGRES_USER: conduit
+      POSTGRES_PASSWORD: conduit
+    ports:
+      - "5432:5432"
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U conduit"]
+      interval: 2s
+      timeout: 5s
+      retries: 5
+
+  redis:
+    image: redis:7-alpine
+    ports:
+      - "6379:6379"
+    healthcheck:
+      test: ["CMD-SHELL", "redis-cli ping"]
+      interval: 2s
+      timeout: 5s
+      retries: 5
+
+volumes:
+  pgdata:
