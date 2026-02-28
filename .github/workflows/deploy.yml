@@ -1,0 +1,59 @@
+name: Deploy
+
+on:
+  push:
+    branches: [main]
+
+concurrency:
+  group: deploy
+  cancel-in-progress: true
+
+jobs:
+  test:
+    name: Test before deploy
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_DB: conduit_test
+          POSTGRES_USER: conduit
+          POSTGRES_PASSWORD: conduit
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U conduit"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version: "1.22"
+
+      - name: Run tests
+        env:
+          DATABASE_URL: postgres://conduit:conduit@localhost:5432/conduit_test?sslmode=disable
+        run: go test -race ./...
+
+      - name: Build binary
+        run: go build -o conduit ./cmd/server
+
+  deploy:
+    name: Deploy to Railway
+    needs: test
+    runs-on: ubuntu-latest
+
+    # RAILWAY_TOKEN must be added to GitHub repository secrets.
+    # Generate it from the Railway dashboard: Account Settings → Tokens.
+    # Create a project-scoped token for the Conduit project.
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: railwayapp/railway-deploy@v3
+        with:
+          railway-token: ${{ secrets.RAILWAY_TOKEN }}

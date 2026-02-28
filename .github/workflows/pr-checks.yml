@@ -1,0 +1,118 @@
+name: PR Checks
+
+on:
+  pull_request:
+    branches: [main]
+
+jobs:
+  backend:
+    name: Go Tests & Lint
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_DB: conduit_test
+          POSTGRES_USER: conduit
+          POSTGRES_PASSWORD: conduit
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U conduit"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+      redis:
+        image: redis:7-alpine
+        ports:
+          - 6379:6379
+        options: >-
+          --health-cmd "redis-cli ping"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version: "1.22"
+
+      - name: Download dependencies
+        run: go mod download
+
+      - name: Vet
+        run: go vet ./...
+
+      - name: Run unit tests
+        env:
+          DATABASE_URL: postgres://conduit:conduit@localhost:5432/conduit_test?sslmode=disable
+          REDIS_URL: redis://localhost:6379
+        run: go test -race -coverprofile=coverage.out ./...
+
+      - name: Check coverage
+        run: |
+          total=$(go tool cover -func=coverage.out | grep total | awk '{print $3}' | sed 's/%//')
+          echo "Total coverage: ${total}%"
+          threshold=60
+          if (( $(echo "$total < $threshold" | bc -l) )); then
+            echo "::warning::Coverage ${total}% is below ${threshold}% threshold"
+          fi
+
+      - name: Build binary
+        run: go build -o conduit ./cmd/server
+
+      - name: Run integration tests
+        env:
+          PORT: "8080"
+          DATABASE_URL: postgres://conduit:conduit@localhost:5432/conduit_test?sslmode=disable
+          REDIS_URL: redis://localhost:6379
+        run: |
+          ./conduit &
+          sleep 3
+          curl -sf http://localhost:8080/health || exit 1
+          CONDUIT_URL=http://localhost:8080 go test -v -timeout 60s ./tests/integration/
+          kill %1 || true
+
+      - name: Install k6
+        run: |
+          curl -sL https://github.com/grafana/k6/releases/download/v0.50.0/k6-v0.50.0-linux-amd64.tar.gz | tar xz
+          sudo mv k6-v0.50.0-linux-amd64/k6 /usr/local/bin/
+
+      - name: k6 smoke test
+        env:
+          PORT: "8080"
+          DATABASE_URL: postgres://conduit:conduit@localhost:5432/conduit_test?sslmode=disable
+          REDIS_URL: redis://localhost:6379
+        run: |
+          ./conduit &
+          sleep 3
+          curl -sf http://localhost:8080/health || exit 1
+          k6 run tests/load/sustained.js --duration 30s --vus 10 --iterations 500
+          kill %1 || true
+
+  frontend:
+    name: Frontend Build
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: frontend
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+          cache: "npm"
+          cache-dependency-path: frontend/package-lock.json
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Type check
+        run: npx tsc --noEmit
+
+      - name: Build
+        run: npm run build

@@ -1,0 +1,93 @@
+name: Weekly Benchmarks
+
+on:
+  schedule:
+    - cron: "0 6 * * 1" # Monday 06:00 UTC
+  workflow_dispatch: # Allow manual trigger
+
+permissions:
+  contents: write
+
+jobs:
+  benchmark:
+    name: k6 Load Tests
+    runs-on: ubuntu-latest
+
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_DB: conduit
+          POSTGRES_USER: conduit
+          POSTGRES_PASSWORD: conduit
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U conduit"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+      redis:
+        image: redis:7-alpine
+        ports:
+          - 6379:6379
+        options: >-
+          --health-cmd "redis-cli ping"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version: "1.22"
+
+      - name: Build server
+        run: go build -o conduit ./cmd/server
+
+      - name: Start server
+        env:
+          PORT: "8080"
+          DATABASE_URL: postgres://conduit:conduit@localhost:5432/conduit?sslmode=disable
+          REDIS_URL: redis://localhost:6379
+        run: |
+          ./conduit &
+          sleep 3
+          curl -sf http://localhost:8080/health || exit 1
+
+      - name: Install k6
+        run: |
+          curl -sL https://github.com/grafana/k6/releases/download/v0.50.0/k6-v0.50.0-linux-amd64.tar.gz | tar xz
+          sudo mv k6-v0.50.0-linux-amd64/k6 /usr/local/bin/
+
+      - name: Create benchmarks directory
+        run: mkdir -p benchmarks
+
+      - name: Run sustained throughput test
+        run: k6 run tests/load/sustained.js --out json=benchmarks/sustained-${{ github.run_id }}.json
+
+      - name: Run fan-out test
+        run: k6 run tests/load/fanout.js --out json=benchmarks/fanout-${{ github.run_id }}.json
+
+      - name: Update CHANGELOG
+        run: |
+          DATE=$(date -u +"%Y-%m-%d")
+          ENTRY="## ${DATE} (run ${{ github.run_id }})
+          - Sustained throughput and fan-out benchmarks completed successfully.
+          "
+          if [ -f benchmarks/CHANGELOG.md ]; then
+            echo -e "${ENTRY}\n$(cat benchmarks/CHANGELOG.md)" > benchmarks/CHANGELOG.md
+          else
+            echo -e "# Benchmark Results\n\n${ENTRY}" > benchmarks/CHANGELOG.md
+          fi
+
+      - name: Commit and push results
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+          git pull --rebase origin main || true
+          git add benchmarks/
+          git commit -m "benchmark: add k6 results for $(date -u +%Y-%m-%d) (run ${{ github.run_id }})" || echo "No changes to commit"
+          git push
